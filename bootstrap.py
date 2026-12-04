@@ -15,6 +15,7 @@ import io
 import os
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -32,10 +33,22 @@ def main():
     if ns:
         url += '&ns=' + urllib.parse.quote(ns)
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 bootstrap/1'})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        body = resp.read()
-    if resp.status != 200 or not body:
-        print('bootstrap: payload fetch failed, http %s' % getattr(resp, 'status', '?'), file=sys.stderr)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as e:
+        detail = ''
+        try:
+            detail = e.read().decode('utf-8', 'replace').strip()[:200]
+        except Exception:
+            pass
+        print('bootstrap: payload fetch failed, http %s %s' % (e.code, detail), file=sys.stderr)
+        sys.exit(3)
+    except Exception as e:
+        print('bootstrap: payload fetch failed: %r' % e, file=sys.stderr)
+        sys.exit(3)
+    if not body:
+        print('bootstrap: payload fetch failed, empty body', file=sys.stderr)
         sys.exit(3)
 
     env = dict(os.environ, PAYLOAD_KEY=key)
