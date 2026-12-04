@@ -1,0 +1,115 @@
+name: relay-guard
+
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: check & repair relay if incomplete
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          from datetime import datetime, timezone, timedelta
+
+          TOK = os.environ["GH_TOKEN"]
+          REPO = os.environ["GITHUB_REPOSITORY"]
+          H = {"Authorization": "Bearer " + TOK,
+               "Accept": "application/vnd.github+json",
+               "User-Agent": "relay-guard"}
+
+          WINDOW_HOURS = 28
+
+          def get(url):
+              return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=H), timeout=30))
+
+          def post(url, payload=None):
+              req = urllib.request.Request(url, data=json.dumps(payload or {"ref": "main"}).encode(),
+                                           headers={**H, "Content-Type": "application/json"},
+                                           method="POST")
+              return urllib.request.urlopen(req, timeout=30).status
+
+          def parse_ts(s):
+              return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+          now = datetime.now(timezone.utc)
+          window_start = now - timedelta(hours=WINDOW_HOURS)
+          d = get(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=30")
+          recent = []
+          for r in d.get("workflow_runs", []):
+              if r.get("path") != ".github/workflows/run.yml":
+                  continue
+              try:
+                  created = parse_ts(r.get("created_at", ""))
+              except Exception:
+                  continue
+              if created >= window_start:
+                  recent.append((created, r))
+          recent.sort(key=lambda x: x[0])
+
+          if not recent:
+              print(f"窗口 {WINDOW_HOURS}h 内无 relay 记录，dispatch 补发整班")
+              print("dispatch HTTP", post(f"https://api.github.com/repos/{REPO}/actions/workflows/run.yml/dispatches"))
+              raise SystemExit(0)
+
+          latest_created, latest = recent[-1]
+          print(f"窗口 {WINDOW_HOURS}h 内 relay 记录 {len(recent)} 条，最近一条 run {latest['id']} "
+                f"created={latest['created_at']} status={latest.get('status')} "
+                f"conclusion={latest.get('conclusion')}")
+
+          if latest.get("status") in ("queued", "in_progress", "waiting", "pending"):
+              print("最近 relay 正在运行，无需动作")
+          elif latest.get("conclusion") == "success":
+              print("最近 relay 全部成功，无需动作")
+          else:
+              handled = False
+              try:
+                  bd = get(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=30")
+                  for r in bd.get("workflow_runs", []):
+                      if r.get("path") != ".github/workflows/backfill.yml":
+                          continue
+                      try:
+                          bc = parse_ts(r.get("created_at", ""))
+                      except Exception:
+                          continue
+                      if bc < latest_created:
+                          continue
+                      if r.get("conclusion") == "success":
+                          print(f"这一轮之后已有成功的 relay-backfill（#{r['id']} "
+                                f"created={r['created_at']}），判定已补过，无需动作")
+                          handled = True
+                          break
+                      print(f"backfill #{r['id']} status={r.get('status')} "
+                            f"conclusion={r.get('conclusion')}（无成功记录，继续看下一条）")
+              except Exception as e:
+                  print("查 backfill 历史失败（按未补过处理）:", str(e)[:120])
+
+              run_head = latest.get("head_sha")
+              try:
+                  main_head = get(f"https://api.github.com/repos/{REPO}/commits/main").get("sha")
+                  if run_head and main_head and run_head != main_head:
+                      print(f"失败 run 用的是旧代码 {run_head[:7]}，main 已到 {main_head[:7]}；"
+                            f"backfill 派出的补跑轮会用新代码，正好顺带验证修复")
+              except Exception as e:
+                  print("获取 main HEAD 失败（不影响补跑）:", str(e)[:120])
+
+              if handled:
+                  print("无需动作")
+              else:
+                  print(f"派发 relay-backfill 精确补跑失败轮 {latest['id']}")
+                  try:
+                      code = post(f"https://api.github.com/repos/{REPO}/actions/workflows/backfill.yml/dispatches",
+                                  {"ref": "main", "inputs": {"run_id": str(latest["id"])}})
+                      print("dispatch backfill HTTP", code)
+                  except Exception as e:
+                      print("::error::派发 relay-backfill 失败，本片失败需人工处理:", str(e)[:150])
+                      raise SystemExit(1)
+          EOF

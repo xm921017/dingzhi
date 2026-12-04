@@ -1,0 +1,113 @@
+name: snapshot-hz-fallback
+
+
+concurrency:
+  group: snapshot-hz-fallback
+  cancel-in-progress: false
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '忽略「今天已采过」去重，强制补采一次'
+        type: boolean
+        default: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      ns: ${{ steps.plan.outputs.ns }}
+    steps:
+      - name: plan hz snap slices
+        id: plan
+        env:
+          WORKER_URL: 'https://xx1031.xyz'
+          ASSIGN_PASS: ${{ secrets.HZ_SNAP_PASS }}
+          ACCOUNTS_PER_SLICE: '12'
+          MAX_SLICES: '40'
+        run: |
+          python3 - <<'EOF'
+          import json, math, os, urllib.parse, urllib.request, datetime
+
+          UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+
+          def bj_day():
+              return (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date().isoformat()
+
+
+          def pool_size():
+              url = (os.environ.get("WORKER_URL") or "").rstrip("/")
+              pw = os.environ.get("ASSIGN_PASS") or ""
+              if not (url and pw):
+                  print("缺 WORKER_URL/ASSIGN_PASS，无法查池大小")
+                  return 0
+              try:
+                  q = urllib.parse.urlencode({"pass": pw, "day": bj_day()})
+                  req = urllib.request.Request(url + "/api/pool_stat?" + q,
+                                               headers={"User-Agent": UA, "Accept": "application/json"})
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      d = json.loads(r.read().decode())
+                  if d.get("ok") and d.get("m_pool"):
+                      return int(d["m_pool"])
+                  print("pool_stat 返回异常:", str(d)[:160])
+              except Exception as e:
+                  print("pool_stat 失败:", e)
+              return 0
+
+          per = max(1, int(os.environ.get("ACCOUNTS_PER_SLICE", "12") or 12))
+          hi = max(1, int(os.environ.get("MAX_SLICES", "40") or 40))
+          n = pool_size()
+          ns = max(1, min(hi, math.ceil(n / per))) if n else 1
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("ns=%d\n" % ns)
+              f.write("matrix=%s\n" % json.dumps({"slice": list(range(ns))}))
+          print("pool_size=%d ns=%d（无门闩，直接分片；去重交给 snapshot.py 判主仓）" % (n, ns))
+          EOF
+
+  snap:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      actions: read
+      contents: read
+    env:
+      WORKER_URL: 'https://xx1031.xyz'
+      SNAP_URL: 'https://xx1031.xyz'
+      POOL_TAG: 'hz'
+      SNAP_JOB: ${{ matrix.slice }}
+      SNAP_JOBS: ${{ needs.plan.outputs.ns }}
+      SNAP_BATCH: '20'
+      TRIGGER_EVENT: ${{ github.event_name }}
+      TRIGGER_RUN_ID: ''
+      SNAP_FORCE: ${{ inputs.force && '1' || '' }}
+      GH_REPO_SLUG: 'xm921016/cron-relay'
+      GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ASSIGN_PASS: ${{ secrets.HZ_SNAP_PASS }}
+      NB_PASS: ${{ secrets.HZ_SNAP_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: xm921016/cron-relay
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q pycryptodome requests
+      - name: snapshot hz slice ${{ matrix.slice }}/${{ needs.plan.outputs.ns }}
+        run: python snapshot.py

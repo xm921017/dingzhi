@@ -1,0 +1,48 @@
+name: mail-broadcast
+
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_to:
+        description: "只发一封样件（填邮箱；self=发件箱自己；留空=正式群发）"
+        required: false
+        default: ""
+      interval:
+        description: "每封间隔秒数（默认 8）"
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mail-broadcast
+  cancel-in-progress: false
+
+jobs:
+  broadcast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - name: step
+        env:
+          WORKER_URL: https://dingzhi.xx1031.xyz
+          ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          NB_PASS: ${{ secrets.NB_PASS }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+          TEST_TO: ${{ github.event.inputs.test_to }}
+          MAIL_INTERVAL: ${{ github.event.inputs.interval }}
+        run: python3 mail_broadcast.py

@@ -1,0 +1,135 @@
+name: coverage
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: compare expected vs ran
+        env:
+          WORKER_URL: 'https://dingzhi.xx1031.xyz'
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          POOL: 'dz'
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          HZ_ALERT_TOKEN: ${{ secrets.HZ_ALERT_TOKEN }}
+          MIN_PCT: '90'
+        run: |
+          python3 - <<'EOF'
+          import json, os, smtplib, urllib.parse, urllib.request
+          from datetime import datetime, timedelta, timezone
+          from email.mime.text import MIMEText
+
+          BJ = timezone(timedelta(hours=8))
+          UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36",
+                "Accept": "application/json"}
+          url = (os.environ.get("WORKER_URL") or "").rstrip("/")
+          pw = os.environ.get("ASSIGN_PASS") or ""
+          pool = os.environ.get("POOL") or "dz"
+          min_pct = float(os.environ.get("MIN_PCT") or "90")
+
+          def cov(day):
+              q = urllib.parse.urlencode({"pass": pw, "day": day, "pool": pool})
+              req = urllib.request.Request(url + "/api/coverage?" + q, headers=UA)
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return json.loads(r.read().decode("utf-8"))
+
+          def mail(subject, body):
+              tok = (os.environ.get("HZ_ALERT_TOKEN") or "").strip()
+              if not tok:
+                  print("::error::缺 HZ_ALERT_TOKEN，无法改道 hz 代发告警")
+                  raise SystemExit(1)
+              data = json.dumps({"ref": "main", "inputs": {
+                  "subject": "[dz] " + subject,
+                  "body": body}}).encode("utf-8")
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/xm921016/cron-relay/actions/workflows/alert-relay.yml/dispatches",
+                  data=data, method="POST",
+                  headers={"Authorization": "Bearer " + tok,
+                           "Accept": "application/vnd.github+json",
+                           "Content-Type": "application/json",
+                           "User-Agent": "dingzhi-alert"})
+              try:
+                  st = urllib.request.urlopen(req, timeout=30).status
+              except Exception as e:
+                  print("::error::改道 hz 代发失败:", e)
+                  raise
+              print("已改道 hz 代发告警 (dispatch HTTP %s):" % st, subject)
+
+          if not pw:
+              print("::error::缺 ASSIGN_PASS，无法核对覆盖率")
+              raise SystemExit(1)
+
+          now = datetime.now(BJ)
+          days = [(now - timedelta(days=1)).date().isoformat(), now.date().isoformat()]
+          got = []
+          for d in days:
+              try:
+                  r = cov(d)
+              except Exception as e:
+                  print(f"[{d}] 接口失败: {e}")
+                  continue
+              if r.get("ok"):
+                  print(f"[{d}] 计划 {r.get('expected')} / 实跑 {r.get('ran')} / "
+                        f"覆盖 {r.get('pct')}% / 缺 {r.get('missing_n')} / 未补登 {r.get('relogin_n')} / 多 {r.get('extra_n')}")
+                  got.append(r)
+              else:
+                  print(f"[{d}] 接口返回失败: {r}")
+
+          if not got:
+              mail(f"[650] {pool} 覆盖率核对失败（接口不可用）",
+                   f"时间：{now.isoformat()}\n"
+                   f"/api/coverage 两天都取不到数据，请检查 dz worker 与 D1 是否正常。")
+              raise SystemExit(1)
+
+          bad = []
+          for r in got:
+              d = r.get("day")
+              exp = r.get("expected") or 0
+              pct = r.get("pct") or 0
+              if exp <= 0 or pct < 50:
+                  print(f"[{d}] 计划 {exp} / 覆盖 {pct}%，判定为仍在进行中（或当天没有号），本次不判定")
+                  continue
+              if d == now.date().isoformat() and now.hour < 12:
+                  print(f"[{d}] 计划 {exp} / 覆盖 {pct}%，北京时间未过 12 点、本轮应仍在进行，本次不判定")
+                  continue
+              miss_rate = (r.get("missing_n") or 0) / max(1, exp)
+              print(f"[{d}] 计划 {exp} / 实跑 {r.get('ran')} / 覆盖 {pct}% / "
+                    f"缺 {r.get('missing_n')}（{miss_rate*100:.1f}%）/ 未补登 {r.get('relogin_n')} / 多 {r.get('extra_n')}"
+                    f" → {'不达标' if (pct < min_pct or miss_rate > 0.03) else '正常'}")
+              if pct < min_pct or miss_rate > 0.03:
+                  bad.append((r, pct, miss_rate))
+
+          if not bad:
+              print("覆盖率正常（所有已收尾的轮次都达标）")
+              raise SystemExit(0)
+
+          blocks = []
+          for r, pct, miss_rate in bad:
+              sample = "、".join(r.get("missing") or [])[:600]
+              rel_sample = "、".join(r.get("relogin") or [])[:300]
+              blocks.append(
+                  f"日期锚点：{r.get('day')}\n"
+                  f"  计划听众：{r.get('expected')} 个（其中未补登 {r.get('relogin_n')} 个，已从缺口与覆盖率分母中剔除）\n"
+                  f"  实跑：{r.get('ran')} 个（覆盖 {pct}%）\n"
+                  f"  缺号：{r.get('missing_n')} 个（{miss_rate*100:.1f}%，阈值 3%）\n"
+                  f"  未补登：{r.get('relogin_n')} 个（CK 失效已通知重登、不参与播放，不算缺口）"
+                  + (f"，样本：{rel_sample}" if rel_sample else "") + "\n"
+                  f"  多出（不在计划内）：{r.get('extra_n')} 个\n"
+                  f"  缺号样本：{sample}")
+          subject = ("[650] " + pool + " 覆盖率偏低："
+                     + "、".join(f"{r.get('day')}({p}%)" for r, p, _ in bad))
+          mail(subject, "\n\n".join(blocks) + "\n\n"
+               f"判定阈值：覆盖率 >= {min_pct}% 且缺号率 <= 3%。\n"
+               f"常见原因：\n"
+               f"  1) 某几片 job 下载依赖/checkout 失败、排队超 24h 被取消，或 run.py 整片播放失败；\n"
+               f"  2) 同一个号被多个分片重复播放，另一批号一片都没分到（分片键退化成数组下标时会出现：\n"
+               f"     每片单独向 /api/assign 取名单，而号池在整轮里一直在删死号/进新号，下标整体移位）。\n"
+               f"     判据：把各片日志里「完成 N 次播放」的条数加起来，若明显多于实跑号数，就是重复播放。\n"
+               f"处理：到 Actions 里看对应片的日志；若确认是分片键问题，检查 worker 的 sliceBucket（按 uid 哈希，不按数组下标），\n"
+               f"     必要时手动 workflow_dispatch 补跑。")
+          raise SystemExit(1)
+          EOF

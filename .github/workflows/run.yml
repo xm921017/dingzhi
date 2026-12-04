@@ -1,0 +1,361 @@
+name: relay
+
+on:
+  workflow_dispatch:
+    inputs:
+      only_slices:
+        description: '只跑指定分片（逗号分隔，如 55 或 55,64；留空=全跑）'
+        required: false
+        default: ''
+      ns_override:
+        description: '强制片数（补跑必须填失败那一轮的 ns，否则分片键全变）'
+        required: false
+        default: ''
+      day_override:
+        description: '强制日期锚点 YYYY-MM-DD（补跑那一天的北京日期）'
+        required: false
+        default: ''
+      src:
+        description: '调用方标记（主轮/watchdog 补开留空；backfill 补跑轮填 backfill）'
+        required: false
+        default: ''
+
+concurrency:
+  group: relay-run
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      ns: ${{ steps.plan.outputs.ns }}
+      par: ${{ steps.plan.outputs.par }}
+      day: ${{ steps.plan.outputs.day }}
+    steps:
+      - name: 0点闸门（schedule 专用：等到北京时间 0:00~0:30 随机点）
+        if: github.event_name == 'schedule'
+        run: |
+          set -e
+          bj_hour=$(TZ=Asia/Shanghai date +%H | sed 's/^0//')
+          if [ "$bj_hour" -lt 6 ]; then
+            echo "北京时间已过 0 点（当前 $(TZ=Asia/Shanghai date '+%F %T')），本轮属于当晚轮次，直接放行"
+            exit 0
+          fi
+          bj_today=$(TZ=Asia/Shanghai date +%F)
+          mid=$(date -u -d "$bj_today 16:00" +%s)   # 北京今天 24:00 == UTC 同日 16:00
+          target=$((mid + (RANDOM % 1800)))          # 随机 0~30 分钟，避免每晚整点卡点
+          now=$(date -u +%s)
+          if [ "$target" -le "$now" ]; then
+            echo "已过今晚随机放行点，直接开跑"
+            exit 0
+          fi
+          cap=$((now + 300 * 60))
+          if [ "$target" -gt "$cap" ]; then
+            echo "::warning::触发过早，闸门最多等 300 分钟，提前放行（不等到 0 点）"
+            target=$cap
+          fi
+          echo "今晚放行点：北京时间 $(TZ=Asia/Shanghai date -d "@$target" '+%F %T')"
+          while [ "$(date -u +%s)" -lt "$target" ]; do sleep 60; done
+          echo "闸门放行：$(TZ=Asia/Shanghai date '+%F %T')"
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - name: D1 全量备份（删号/发邮件之前）
+        id: d1bak
+        continue-on-error: true
+        env:
+          CF_TOKEN: ${{ secrets.CF_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          BACKUP_PASS: ${{ secrets.BACKUP_PASS }}
+          BACKUP_DIR: backup_daily
+        run: |
+          python3 d1_backup.py || echo "::warning::D1 备份失败（不影响本轮 relay）"
+          ls -lh backup_daily/ 2>/dev/null || true
+      - name: 上传快照 artifact
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: d1-prebackup-${{ github.run_id }}
+          path: backup_daily/*.enc
+          retention-days: 30
+          if-no-files-found: warn
+      - name: plan slices
+        id: plan
+        env:
+          ONLY_SLICES: ${{ github.event.inputs.only_slices }}
+          NS_OVERRIDE: ${{ github.event.inputs.ns_override }}
+          DAY_OVERRIDE: ${{ github.event.inputs.day_override }}
+          SRC: ${{ github.event.inputs.src }}
+          NB_POOL_1: ${{ secrets.NB_POOL_1 }}
+          NB_POOL_2: ${{ secrets.NB_POOL_2 }}
+          NB_POOL_3: ${{ secrets.NB_POOL_3 }}
+          NB_POOL_4: ${{ secrets.NB_POOL_4 }}
+          NB_POOL_5: ${{ secrets.NB_POOL_5 }}
+          NB_POOL_6: ${{ secrets.NB_POOL_6 }}
+          NB_POOL_7: ${{ secrets.NB_POOL_7 }}
+          NB_POOL_8: ${{ secrets.NB_POOL_8 }}
+          NB_POOL_9: ${{ secrets.NB_POOL_9 }}
+          NB_POOL_10: ${{ secrets.NB_POOL_10 }}
+          NB_POOL_11: ${{ secrets.NB_POOL_11 }}
+          NB_POOL_12: ${{ secrets.NB_POOL_12 }}
+          NB_POOL_13: ${{ secrets.NB_POOL_13 }}
+          NB_POOL_14: ${{ secrets.NB_POOL_14 }}
+          NB_POOL_15: ${{ secrets.NB_POOL_15 }}
+          NB_POOL_16: ${{ secrets.NB_POOL_16 }}
+          NB_POOL_17: ${{ secrets.NB_POOL_17 }}
+          NB_POOL_18: ${{ secrets.NB_POOL_18 }}
+          NB_POOL_19: ${{ secrets.NB_POOL_19 }}
+          NB_POOL_20: ${{ secrets.NB_POOL_20 }}
+          NB_POOL_21: ${{ secrets.NB_POOL_21 }}
+          NB_POOL_22: ${{ secrets.NB_POOL_22 }}
+          NB_POOL_23: ${{ secrets.NB_POOL_23 }}
+          NB_POOL_24: ${{ secrets.NB_POOL_24 }}
+          NB_POOL_25: ${{ secrets.NB_POOL_25 }}
+          NB_POOL_26: ${{ secrets.NB_POOL_26 }}
+          NB_POOL_27: ${{ secrets.NB_POOL_27 }}
+          NB_POOL_28: ${{ secrets.NB_POOL_28 }}
+          NB_POOL_29: ${{ secrets.NB_POOL_29 }}
+          NB_POOL_30: ${{ secrets.NB_POOL_30 }}
+          NB_POOL_31: ${{ secrets.NB_POOL_31 }}
+          NB_POOL_32: ${{ secrets.NB_POOL_32 }}
+          NB_POOL_33: ${{ secrets.NB_POOL_33 }}
+          NB_POOL_34: ${{ secrets.NB_POOL_34 }}
+          NB_POOL_35: ${{ secrets.NB_POOL_35 }}
+          NB_POOL_36: ${{ secrets.NB_POOL_36 }}
+          NB_POOL_37: ${{ secrets.NB_POOL_37 }}
+          NB_POOL_38: ${{ secrets.NB_POOL_38 }}
+          NB_POOL_39: ${{ secrets.NB_POOL_39 }}
+          NB_POOL_40: ${{ secrets.NB_POOL_40 }}
+          MIN_SLICES: '4'
+          MAX_SLICES: '250'
+          ACCOUNTS_PER_SLICE: 'auto'
+          TARGET_WAVES: '3'
+          ACCOUNT_PARALLEL: ''
+          WORKER_URL: 'https://dingzhi.xx1031.xyz'
+          NB_PASS: ${{ secrets.NB_PASS }}
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+        run: |
+          python3 - <<'EOF'
+          import base64, gzip, json, os, math, urllib.parse, urllib.request
+          n = 0
+          url = (os.environ.get("WORKER_URL") or "").rstrip("/")
+          pw = os.environ.get("ASSIGN_PASS") or os.environ.get("NB_PASS") or ""
+          day0 = (__import__("datetime").datetime.utcnow() + __import__("datetime").timedelta(hours=8)).date().isoformat()
+          if url and pw:
+              for _try in range(1, 4):
+                  try:
+                      q = urllib.parse.urlencode({"pass": pw, "day": day0})
+                      req = urllib.request.Request(url + "/api/pool_stat?" + q, headers={
+                          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36",
+                          "Accept": "application/json"})
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          d = json.loads(r.read().decode())
+                      if d.get("ok") and d.get("m_pool"):
+                          n = int(d["m_pool"])
+                          print(f"pool_stat: m_pool={n} l={d.get('l')} p={d.get('p')} m_all={d.get('m')}")
+                          break
+                      print(f"pool_stat 第 {_try} 次返回异常：{str(d)[:160]}")
+                  except Exception as e:
+                      print(f"pool_stat 第 {_try} 次失败，回退数 Secrets:", e)
+                  if _try < 3:
+                      __import__("time").sleep(15)
+          if not n:
+            for _key in sorted([k for k in os.environ if k.startswith("NB_POOL_")],
+                               key=lambda k: int(k[8:]) if k[8:].isdigit() else 0):
+              raw = os.environ.get(_key)
+              if not raw:
+                  continue
+              try:
+                  data = base64.b64decode(raw)
+                  if data[:2] == b"\x1f\x8b":   # 2026-10-22 起分片为 gzip+base64，兼容旧格式
+                      data = gzip.decompress(data)
+                  chunk = json.loads(data.decode("utf-8"))
+                  if isinstance(chunk, list):
+                      n += len(chunk)
+              except Exception:
+                  pass
+          if not n:
+              print("::error::问不到号池人数（worker 与 Secrets 都为空），拒绝按 ns=4 跑一整晚。"
+                    "先确认 worker 是否存活、ASSIGN_PASS 是否失效、NB_POOL_* 是否还在。")
+              raise SystemExit(1)
+          _ap = (os.environ.get("ACCOUNTS_PER_SLICE") or "").strip().lower()
+          _par_env = (os.environ.get("ACCOUNT_PARALLEL") or "").strip()
+          _tw = float(os.environ.get("TARGET_WAVES", "3") or 3)
+          _forced_ap = _ap.isdigit() and int(_ap) > 0
+          _forced_par = _par_env.isdigit() and int(_par_env) > 0
+          per0 = max(8, int(math.ceil(n / (_tw * 20))))
+          par = int(_par_env) if _forced_par else max(24, min(48, int(math.ceil(per0 * 2.0))))
+          per = int(_ap) if _forced_ap else max(8, min(per0, int(math.floor(par / 2.0))))
+          print("per=%d (%s) n=%d par=%d (%s) target_waves=%s" % (
+              per, "forced" if _forced_ap else "auto", n,
+              par, "forced" if _forced_par else "auto", _tw))
+          lo = int(os.environ.get("MIN_SLICES", "4"))
+          hi = int(os.environ.get("MAX_SLICES", "30"))
+          ns = max(lo, min(hi, math.ceil(n / per) if n else lo))
+          _nsov = (os.environ.get("NS_OVERRIDE") or "").strip()
+          if _nsov.isdigit() and int(_nsov) > 0:
+              ns = int(_nsov)
+          _only = [int(x) for x in (os.environ.get("ONLY_SLICES") or "").replace(" ", "").split(",") if x.isdigit()]
+          _slices = [x for x in _only if 0 <= x < ns] if _only else list(range(ns))
+          if not _slices:
+              _slices = list(range(ns))
+          _dayov = (os.environ.get("DAY_OVERRIDE") or "").strip()
+          if len(_dayov) == 10 and _dayov[4] == "-" and _dayov[7] == "-":
+              day = _dayov
+          else:
+              day = (__import__("datetime").datetime.utcnow() + __import__("datetime").timedelta(hours=8)).date().isoformat()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"ns={ns}\n")
+              f.write(f"par={par}\n")
+              f.write("day=" + day + "\n")
+              f.write(f"matrix={json.dumps({'slice': _slices})}\n")
+          print("relay_src=%s" % (os.environ.get("SRC") or ""))
+          print(f"pool_size={n} ns={ns} slices={len(_slices)} day={day}")
+          EOF
+
+  brush:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      NS: ${{ needs.plan.outputs.ns }}
+      SLICE: ${{ matrix.slice }}
+      NB_PASS: ${{ secrets.NB_PASS }}
+      ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+      ASSIGN_ON: '1'
+      ASSIGN_DAY: ${{ needs.plan.outputs.day }}
+      PEER_WORKER_URL: 'https://xx1031.xyz'
+      WORKER_URL: 'https://dingzhi.xx1031.xyz'
+      PEER_KEY: ${{ secrets.PEER_KEY }}
+      ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
+      ACCOUNT_PARALLEL: ${{ needs.plan.outputs.par }}
+      POOL_PLAY_SECONDS: ${{ secrets.POOL_PLAY_SECONDS }}
+      NB_POOL_1: ${{ secrets.NB_POOL_1 }}
+      NB_POOL_2: ${{ secrets.NB_POOL_2 }}
+      NB_POOL_3: ${{ secrets.NB_POOL_3 }}
+      NB_POOL_4: ${{ secrets.NB_POOL_4 }}
+      NB_POOL_5: ${{ secrets.NB_POOL_5 }}
+      NB_POOL_6: ${{ secrets.NB_POOL_6 }}
+      NB_POOL_7: ${{ secrets.NB_POOL_7 }}
+      NB_POOL_8: ${{ secrets.NB_POOL_8 }}
+      NB_POOL_9: ${{ secrets.NB_POOL_9 }}
+      NB_POOL_10: ${{ secrets.NB_POOL_10 }}
+      NB_POOL_11: ${{ secrets.NB_POOL_11 }}
+      NB_POOL_12: ${{ secrets.NB_POOL_12 }}
+      NB_POOL_13: ${{ secrets.NB_POOL_13 }}
+      NB_POOL_14: ${{ secrets.NB_POOL_14 }}
+      NB_POOL_15: ${{ secrets.NB_POOL_15 }}
+      NB_POOL_16: ${{ secrets.NB_POOL_16 }}
+      NB_POOL_17: ${{ secrets.NB_POOL_17 }}
+      NB_POOL_18: ${{ secrets.NB_POOL_18 }}
+      NB_POOL_19: ${{ secrets.NB_POOL_19 }}
+      NB_POOL_20: ${{ secrets.NB_POOL_20 }}
+      NB_POOL_21: ${{ secrets.NB_POOL_21 }}
+      NB_POOL_22: ${{ secrets.NB_POOL_22 }}
+      NB_POOL_23: ${{ secrets.NB_POOL_23 }}
+      NB_POOL_24: ${{ secrets.NB_POOL_24 }}
+      NB_POOL_25: ${{ secrets.NB_POOL_25 }}
+      NB_POOL_26: ${{ secrets.NB_POOL_26 }}
+      NB_POOL_27: ${{ secrets.NB_POOL_27 }}
+      NB_POOL_28: ${{ secrets.NB_POOL_28 }}
+      NB_POOL_29: ${{ secrets.NB_POOL_29 }}
+      NB_POOL_30: ${{ secrets.NB_POOL_30 }}
+      NB_POOL_31: ${{ secrets.NB_POOL_31 }}
+      NB_POOL_32: ${{ secrets.NB_POOL_32 }}
+      NB_POOL_33: ${{ secrets.NB_POOL_33 }}
+      NB_POOL_34: ${{ secrets.NB_POOL_34 }}
+      NB_POOL_35: ${{ secrets.NB_POOL_35 }}
+      NB_POOL_36: ${{ secrets.NB_POOL_36 }}
+      NB_POOL_37: ${{ secrets.NB_POOL_37 }}
+      NB_POOL_38: ${{ secrets.NB_POOL_38 }}
+      NB_POOL_39: ${{ secrets.NB_POOL_39 }}
+      NB_POOL_40: ${{ secrets.NB_POOL_40 }}
+      EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+      EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q pycryptodome requests pillow
+      - name: install CJK fonts (notes.py 笔记图片中文字体，2026-10-13 修复：runner 无中文字体时图片文字全是方块)
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y fonts-arphic-uming fonts-noto-cjk || true
+          echo "字体步失败不影响播放（2026-12-01 起）"
+      - name: stagger start
+        run: sleep $((RANDOM % 240 + 60))
+      - name: run slice
+        run: python run.py
+      - name: build accounts for signin/notes
+        id: mkacc
+        continue-on-error: true
+        run: python make_accounts.py
+      - name: daily signin
+        id: signin
+        continue-on-error: true
+        run: |
+          N=$(python -c "import json;print(len(json.load(open('accounts.json'))['accounts']))")
+          if [ "$N" -gt 0 ]; then python signin.py; else echo "本片无账号，跳过签到"; fi
+      - name: notes publish (per-account every day, NOTES_EVERY_DAYS 可调)
+        id: notes
+        continue-on-error: true
+        run: |
+          N=$(python -c "import json;print(len(json.load(open('accounts.json'))['accounts']))")
+          if [ "$N" -gt 0 ]; then python notes.py; else echo "本片无账号，跳过笔记"; fi
+      - name: mark signin/notes failures (不重跑本片)
+        if: always()
+        env:
+          MKACC_OUTCOME: ${{ steps.mkacc.outcome }}
+          SIGNIN_OUTCOME: ${{ steps.signin.outcome }}
+          NOTES_OUTCOME: ${{ steps.notes.outcome }}
+        run: |
+          echo "取号=$MKACC_OUTCOME 签到=$SIGNIN_OUTCOME 笔记=$NOTES_OUTCOME"
+          if [ "$MKACC_OUTCOME" = "failure" ] || [ "$SIGNIN_OUTCOME" = "failure" ] || [ "$NOTES_OUTCOME" = "failure" ]; then
+            echo "::error::本片签到/笔记/取号有步骤失败（播放已完成，故意不让 job 失败，避免 guard 整片重播）"
+          elif [ "$MKACC_OUTCOME" = "skipped" ] || [ "$SIGNIN_OUTCOME" = "skipped" ] || [ "$NOTES_OUTCOME" = "skipped" ]; then
+            echo "::warning::本片签到/笔记/取号未执行（run slice 失败导致跳过，原因见上一步，不重复报错）"
+          fi
+      - name: fail if no D1 assignment（不回退老名单，交给 backfill 重跑）
+        if: always()
+        run: |
+          if [ -f no_assign.marker ]; then
+            echo "::error::本片没有拿到 D1 分配名单，已跳过（2026-11-06 起不再回退 Secrets 老名单）。"
+            cat no_assign.marker
+            exit 1
+          fi
+      - name: warn if all accounts unknown（整片号全部无法判定）
+        if: always()
+        run: |
+          if [ -f slice_all_unknown.marker ]; then
+            echo "::warning::本片号全部「网络异常无法判定」，本次未播放（既不是号死，也不是跑完了），建议人工确认网易侧是否在限流。"
+            cat slice_all_unknown.marker
+          fi
+      - name: upload diag
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-slice-${{ matrix.slice }}
+          path: diag_logs/
+          if-no-files-found: ignore

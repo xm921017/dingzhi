@@ -1,0 +1,43 @@
+name: deploy-worker
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - 'worker/**'
+      - '.github/workflows/deploy-worker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - name: check template string safety
+        run: python3 worker/check_template.py
+
+      - name: deploy worker to cloudflare
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: c60450bfb7f2c2becfd744ba2508a4f2
+        run: |
+          printf '%s' '{"main_module":"worker.js","compatibility_date":"2026-10-01","bindings":[{"name":"POOL","type":"kv_namespace","namespace_id":"8251dadecfe64bba89f8d2e639d322e1"},{"name":"DB","type":"d1","id":"54f742fc-5f56-4723-a7a0-a832953d38c7"},{"name":"GH_OWNER","type":"plain_text","text":"xm921017"},{"name":"GH_REPO","type":"plain_text","text":"dingzhi"}]}' > /tmp/worker_meta.json
+          curl -sS -X PUT \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            -F "metadata=@/tmp/worker_meta.json;type=application/json" \
+            -F "worker.js=@worker/worker.js;type=application/javascript+module" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/dingzhi" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print('DEPLOY_OK' if d.get('success') else ('DEPLOY_FAIL '+json.dumps(d))); print('modified_on', (d.get('result') or {}).get('modified_on')); sys.exit(0 if d.get('success') else 1)"

@@ -1,0 +1,30 @@
+# 本地/敏感
+*.local
+.env
+.env.*
+secrets.*
+*.log
+diag_logs/
+__pycache__/
+*.pyc
+.DS_Store
+
+# 凭证文件（含 Cloudflare/GitHub token，绝不进仓库）
+*令牌*.txt
+cloudflare-*.txt
+token*.txt
+*.token
+*口令*.txt
+# 2026-11-12：bk.py 的改前备份落在原文件同目录，命名是 *.bak_<时间>_<原因>，
+# 不以 .txt 结尾 —— 上面的 *口令*.txt 拦不住；含口令/令牌的备份绝不入库。
+*.bak_*
+*口令*
+
+# 本地管理员工具（含 CF 账号 / KV 命名空间 / 域名，纯本地使用，不入库）
+号池管理*
+
+# 分配结果缓存（含明文 CK，只在 runner 临时目录里存活，绝不入库）
+assign_cache.json
+
+# 本地历史归档（bk.py 的存量副本/旧 worker.js 快照，2026-11-29 补拦：git add -A 不得带进公开仓）
+backup/

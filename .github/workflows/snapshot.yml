@@ -1,0 +1,181 @@
+name: snapshot
+
+concurrency:
+  group: snapshot-${{ github.repository }}
+  cancel-in-progress: false
+
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '忽略「今天已采过」去重，强制补采一次'
+        type: boolean
+        default: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      ns: ${{ steps.plan.outputs.ns }}
+      busy: ${{ steps.plan.outputs.busy }}
+    permissions:
+      actions: read
+    steps:
+      - name: plan snap slices
+        id: plan
+        env:
+          WORKER_URL: 'https://dingzhi.xx1031.xyz'
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          NB_PASS: ${{ secrets.NB_PASS }}
+          GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACCOUNTS_PER_SLICE: '12'
+          MAX_SLICES: '40'
+        run: |
+          python3 - <<'EOF'
+          import json, math, os, time, urllib.parse, urllib.request, datetime
+
+          UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+
+          def bj_day():
+              return (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date().isoformat()
+
+
+          def pool_size():
+              url = (os.environ.get("WORKER_URL") or "").rstrip("/")
+              pw = os.environ.get("ASSIGN_PASS") or os.environ.get("NB_PASS") or ""
+              if not (url and pw):
+                  return 0
+              try:
+                  q = urllib.parse.urlencode({"pass": pw, "day": bj_day()})
+                  req = urllib.request.Request(url + "/api/pool_stat?" + q,
+                                               headers={"User-Agent": UA, "Accept": "application/json"})
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      d = json.loads(r.read().decode())
+                  if d.get("ok") and d.get("m_pool"):
+                      return int(d["m_pool"])
+                  print("pool_stat 返回异常:", str(d)[:160])
+              except Exception as e:
+                  print("pool_stat 失败:", e)
+              return 0
+
+
+          def relay_running():
+              """查 run.yml（relay）是否还有在排队/在跑的轮次。
+              返回 True=忙 / False=空闲；查询失败返回 None（调用方小步重试，不当作空闲）。"""
+              tok, repo = os.environ.get("GH_API_TOKEN"), os.environ.get("REPO")
+              if not (tok and repo):
+                  print("缺 GH_API_TOKEN/REPO，无法查 relay 状态")
+                  return None
+              try:
+                  req = urllib.request.Request(
+                      "https://api.github.com/repos/%s/actions/workflows/run.yml/runs?per_page=10" % repo,
+                      headers={"Authorization": "Bearer " + tok,
+                               "Accept": "application/vnd.github+json",
+                               "User-Agent": "snap-plan"})
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      d = json.loads(r.read().decode())
+                  for x in (d.get("workflow_runs") or []):
+                      if x.get("status") in ("queued", "in_progress", "waiting", "pending"):
+                          print("还有 relay 在跑/排队（#%s %s）" % (x.get("id"), x.get("status")))
+                          return True
+                  return False
+              except Exception as e:
+                  print("查 relay 状态失败（稍后重试）:", e)
+                  return None
+
+
+          now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+          spent = 0
+          busy = 0
+
+          while True:
+              running = relay_running()
+              if running is False:
+                  print("relay 已全部结束（北京 %s），进入门闩判断。" % now.strftime("%H:%M"))
+                  break
+              if spent >= 21000:
+                  print("::warning::等 relay 结束已等 %d 分钟仍未结束，本轮不采，交给兜底。" % (spent // 60))
+                  busy = 1
+                  break
+              wait = min(600 if running else 120, 21000 - spent)
+              time.sleep(wait)
+              spent += wait
+              now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+
+          if not busy:
+              gate = now.replace(hour=9, minute=30, second=0, microsecond=0)
+              if now >= gate:
+                  print("已过 09:30 门闩（北京 %s），立即采集。" % now.strftime("%H:%M"))
+              else:
+                  print("relay 已结束（北京 %s），等 09:30 门闩到点再采。"
+                        % now.strftime("%H:%M"))
+              while now < gate and spent < 21000:
+                  wait = max(1, min(int((gate - now).total_seconds()), 900, 21000 - spent))
+                  time.sleep(wait)
+                  spent += wait
+                  now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+              if now >= gate:
+                  print("门闩到点（北京 %s），开始分片采集。" % now.strftime("%H:%M"))
+              else:
+                  print("::warning::等待总时长已达上限仍未到 09:30，本轮不采，交给兜底。")
+                  busy = 1
+
+          per = max(1, int(os.environ.get("ACCOUNTS_PER_SLICE", "12") or 12))
+          hi = max(1, int(os.environ.get("MAX_SLICES", "40") or 40))
+          n = pool_size()
+          ns = max(1, min(hi, math.ceil(n / per))) if n else 1
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("ns=%d\n" % ns)
+              f.write("busy=%s\n" % ("1" if busy else "0"))
+              f.write("matrix=%s\n" % json.dumps({"slice": list(range(ns))}))
+          print("pool_size=%d ns=%d busy=%s" % (n, ns, busy))
+          EOF
+
+  snap:
+    needs: plan
+    if: needs.plan.outputs.busy != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      actions: read
+      contents: read
+    env:
+      WORKER_URL: 'https://dingzhi.xx1031.xyz'
+      SNAP_URL: 'https://xx1031.xyz'
+      POOL_TAG: 'dz'
+      SNAP_JOB: ${{ matrix.slice }}
+      SNAP_JOBS: ${{ needs.plan.outputs.ns }}
+      SNAP_BATCH: '20'
+      TRIGGER_EVENT: ${{ github.event_name }}
+      TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+      SNAP_FORCE: ${{ inputs.force && '1' || '' }}
+      GH_REPO_SLUG: ${{ github.repository }}
+      GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+      NB_PASS: ${{ secrets.NB_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q pycryptodome requests
+      - name: snapshot workbench slice ${{ matrix.slice }}/${{ needs.plan.outputs.ns }}
+        run: python snapshot.py

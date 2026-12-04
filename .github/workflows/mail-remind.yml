@@ -1,0 +1,39 @@
+name: mail-remind
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: "只查询不发送（true=演练）"
+        required: false
+        default: "false"
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: scan & send expire reminders
+        env:
+          WORKER_URL: https://dingzhi.xx1031.xyz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          NB_PASS: ${{ secrets.NB_PASS }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+          DRY_ARG: ${{ github.event.inputs.dry || 'false' }}
+        run: |
+          ARGS=""
+          if [ "$DRY_ARG" = "true" ]; then ARGS="--dry"; fi
+          python mail_remind.py $ARGS

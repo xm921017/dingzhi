@@ -1,0 +1,121 @@
+name: d1-daily-vault
+
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: 'task input'
+        type: boolean
+        default: false
+      force:
+        description: '强制重跑（无视「今天已备份」的幂等闸门）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d1-daily-vault
+  cancel-in-progress: false
+
+jobs:
+  alert-test:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_alert }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - name: 发一封演练告警
+        env:
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          HZ_ALERT_TOKEN: ${{ secrets.HZ_ALERT_TOKEN }}
+        run: python3 lanzou_push.py --test-alert
+
+  backup:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.test_alert }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - name: 幂等闸门（今天已备份过就跳过）
+        id: gate
+        env:
+          VAULT_TOKENS: ${{ secrets.VAULT_TOKENS }}
+          FORCE: ${{ inputs.force }}
+        run: python3 d1_vault_check.py
+
+      - name: 导出 D1 并加密
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          CF_TOKEN: ${{ secrets.CF_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          BACKUP_PASS: ${{ secrets.BACKUP_PASS }}
+          BACKUP_DIR: backup_daily
+        run: |
+          python3 d1_backup.py
+          ls -lh backup_daily/
+
+      - name: 分发到 5 个账号的私库（各留 30 份）
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          BACKUP_DIR: backup_daily
+          VAULT_TOKENS: ${{ secrets.VAULT_TOKENS }}
+          VAULT_KEEP: '30'
+        run: python3 d1_vault_push.py
+
+      - name: step
+        if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          BACKUP_DIR: backup_daily
+          LANZOU_COOKIE: ${{ secrets.LANZOU_COOKIE }}
+          LANZOU_FOLDER: ${{ secrets.LANZOU_FOLDER }}
+          LANZOU_UID: ${{ secrets.LANZOU_UID }}
+          LANZOU_KEEP: '30'
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          HZ_ALERT_TOKEN: ${{ secrets.HZ_ALERT_TOKEN }}
+        run: python3 lanzou_push.py
+
+      - name: 顺手留一份 artifact（下载方便，但依附本账号，不算冗余）
+        if: always() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: d1-daily-${{ github.run_id }}
+          path: backup_daily/*.enc
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: 备份失败告警（邮件）
+        if: failure() && steps.gate.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          HZ_ALERT_TOKEN: ${{ secrets.HZ_ALERT_TOKEN }}
+          FAILED_STEP: 'backup upload'
+        run: python3 lanzou_push.py --alert-failure

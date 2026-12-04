@@ -1,0 +1,33 @@
+name: resync-pool
+
+
+on:
+  workflow_dispatch: {}
+
+concurrency:
+  group: resync-pool
+  cancel-in-progress: false
+
+jobs:
+  resync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: call /api/resync
+        env:
+          WORKER_URL: https://dingzhi.xx1031.xyz
+          ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
+        run: |
+          if [ -z "$ADMIN_PASS" ]; then
+            echo "::error::缺少 ADMIN_PASS secret，无法调用 resync"
+            exit 1
+          fi
+          code=$(curl -sS -o /tmp/out.json -w '%{http_code}' -X POST "$WORKER_URL/api/resync" \
+            -H 'Content-Type: application/json' \
+            --data-binary "$(printf '{"pass":"%s"}' "$ADMIN_PASS")" || echo 000)
+          echo "HTTP $code"
+          cat /tmp/out.json 2>/dev/null || true
+          echo
+          if [ "$code" != "200" ]; then
+            echo "::error::resync 失败（HTTP $code），Secrets 分片未更新"
+            exit 1
+          fi

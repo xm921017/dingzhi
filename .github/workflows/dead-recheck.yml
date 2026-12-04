@@ -1,0 +1,53 @@
+name: dead-recheck
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_age_min:
+        description: "候选最小年龄（分钟）：小于它的候选本轮不判，留给下一班"
+        required: false
+        default: "120"
+      dry:
+        description: "填 1 只复验、不删号不发信不改状态（核对名单用）"
+        required: false
+        default: ""
+
+concurrency:
+  group: dead-recheck
+  cancel-in-progress: false
+
+jobs:
+  recheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WORKER_URL: 'https://dingzhi.xx1031.xyz'
+      ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
+      ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+      NB_PASS: ${{ secrets.NB_PASS }}
+      EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+      EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+      MIN_AGE_MIN: ${{ github.event.inputs.min_age_min || '120' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: install deps
+        run: pip install -q requests pycryptodome
+      - name: recheck dead candidates
+        run: |
+          if [ "${{ github.event.inputs.dry }}" = "1" ]; then
+            python dead_recheck.py --dry
+          else
+            python dead_recheck.py
+          fi

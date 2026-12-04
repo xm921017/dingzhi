@@ -1,0 +1,49 @@
+name: test-email
+
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: "收件邮箱（留空则发给发件箱自己）"
+        required: false
+        default: ""
+      tpl:
+        description: "模板：留空=通道测试；relogin=账号过期重新登记提醒"
+        required: false
+        default: ""
+      name:
+        description: "账号名（tpl=relogin 时用）"
+        required: false
+        default: ""
+
+jobs:
+  smtp-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: overlay encrypted payload (USE_PAYLOAD gate)
+        env:
+          USE_PAYLOAD: ${{ secrets.USE_PAYLOAD }}
+          WORKER_URL: https://xx1031.xyz
+          PAYLOAD_NS: dz
+          ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
+          PAYLOAD_KEY: ${{ secrets.PAYLOAD_KEY }}
+        run: |
+          if [ "$USE_PAYLOAD" = "true" ]; then python3 bootstrap.py; else echo "USE_PAYLOAD off: keep checkout tree"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: send test email
+        env:
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_AUTH_CODE: ${{ secrets.EMAIL_AUTH_CODE }}
+        run: |
+          TO="${{ github.event.inputs.to }}"
+          if [ -z "$TO" ]; then TO="$EMAIL_FROM"; fi
+          echo "收件人: $TO"
+          TPL="${{ github.event.inputs.tpl }}"
+          if [ "$TPL" = "relogin" ]; then
+            python notify.py "$TO" relogin "${{ github.event.inputs.name }}"
+          else
+            python notify.py "$TO"
+          fi
