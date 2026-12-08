@@ -308,34 +308,27 @@ jobs:
         run: sleep $((RANDOM % 240 + 60))
       - name: run slice
         run: python run.py
-      - name: build accounts for signin/notes
+      - name: build accounts for notes
         id: mkacc
         continue-on-error: true
         run: python make_accounts.py
-      - name: daily signin
-        id: signin
-        continue-on-error: true
-        run: |
-          N=$(python -c "import json;print(len(json.load(open('accounts.json'))['accounts']))")
-          if [ "$N" -gt 0 ]; then python signin.py; else echo "本片无账号，跳过签到"; fi
       - name: notes publish (per-account every day, NOTES_EVERY_DAYS 可调)
         id: notes
         continue-on-error: true
         run: |
           N=$(python -c "import json;print(len(json.load(open('accounts.json'))['accounts']))")
           if [ "$N" -gt 0 ]; then python notes.py; else echo "本片无账号，跳过笔记"; fi
-      - name: mark signin/notes failures (不重跑本片)
+      - name: mark notes failures (不重跑本片)
         if: always()
         env:
           MKACC_OUTCOME: ${{ steps.mkacc.outcome }}
-          SIGNIN_OUTCOME: ${{ steps.signin.outcome }}
           NOTES_OUTCOME: ${{ steps.notes.outcome }}
         run: |
-          echo "取号=$MKACC_OUTCOME 签到=$SIGNIN_OUTCOME 笔记=$NOTES_OUTCOME"
-          if [ "$MKACC_OUTCOME" = "failure" ] || [ "$SIGNIN_OUTCOME" = "failure" ] || [ "$NOTES_OUTCOME" = "failure" ]; then
-            echo "::error::本片签到/笔记/取号有步骤失败（播放已完成，故意不让 job 失败，避免 guard 整片重播）"
-          elif [ "$MKACC_OUTCOME" = "skipped" ] || [ "$SIGNIN_OUTCOME" = "skipped" ] || [ "$NOTES_OUTCOME" = "skipped" ]; then
-            echo "::warning::本片签到/笔记/取号未执行（run slice 失败导致跳过，原因见上一步，不重复报错）"
+          echo "取号=$MKACC_OUTCOME 笔记=$NOTES_OUTCOME"
+          if [ "$MKACC_OUTCOME" = "failure" ] || [ "$NOTES_OUTCOME" = "failure" ]; then
+            echo "::error::本片笔记/取号有步骤失败（播放已完成，故意不让 job 失败，避免 guard 整片重播）"
+          elif [ "$MKACC_OUTCOME" = "skipped" ] || [ "$NOTES_OUTCOME" = "skipped" ]; then
+            echo "::warning::本片笔记/取号未执行（run slice 失败导致跳过，原因见上一步，不重复报错）"
           fi
       - name: fail if no D1 assignment（不回退老名单，交给 backfill 重跑）
         if: always()
