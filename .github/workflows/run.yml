@@ -137,9 +137,9 @@ jobs:
           NB_POOL_40: ${{ secrets.NB_POOL_40 }}
           MIN_SLICES: '4'
           MAX_SLICES: '250'
-          ACCOUNTS_PER_SLICE: 'auto'
+          ACCOUNTS_PER_SLICE: '48'
           TARGET_WAVES: '3'
-          ACCOUNT_PARALLEL: ''
+          ACCOUNT_PARALLEL: '96'
           WORKER_URL: 'https://dingzhi.xx1031.xyz'
           NB_PASS: ${{ secrets.NB_PASS }}
           ASSIGN_PASS: ${{ secrets.ASSIGN_PASS }}
